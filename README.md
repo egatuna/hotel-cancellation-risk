@@ -13,7 +13,7 @@ This app scores every hotel booking's cancellation risk at the moment the bookin
 ## Files
 | File | Purpose |
 |---|---|
-| `app.py` | Streamlit app (cleaning pipeline, model, six tabs, AI analyst) |
+| `app.py` | Streamlit app (cleaning pipeline, model, seven tabs incl. AI analyst) |
 | `requirements.txt` / `packages.txt` | Python and system dependencies |
 | `hotels.csv` | Dataset used |
 | `model_results.json` | Results from the analysis notebook (tuning, metrics, drivers, sensitivity tests) |
