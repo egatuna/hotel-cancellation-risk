@@ -186,18 +186,28 @@ def fallback_explain(ctx):
     return s
 
 
-def ask_claude(messages):
-    key = secret("ANTHROPIC_API_KEY")
-    if not key:
-        return None
+def ask_llm(messages):
+    """AI analyst: Google Gemini (GEMINI_API_KEY) first, Anthropic Claude (ANTHROPIC_API_KEY) as an alternative."""
+    prompt = messages[-1]["content"]
+    gkey = secret("GEMINI_API_KEY") or secret("GOOGLE_API_KEY")
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=key)
-        out = client.messages.create(model=secret("ANTHROPIC_MODEL") or "claude-haiku-4-5", max_tokens=500,
-                                     system=SYSTEM_PROMPT, messages=messages)
-        return out.content[0].text
+        if gkey:
+            from google import genai
+            from google.genai import types
+            client = genai.Client(api_key=gkey)
+            out = client.models.generate_content(
+                model=secret("GEMINI_MODEL") or "gemini-2.5-flash", contents=prompt,
+                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, max_output_tokens=800, temperature=0.3))
+            return out.text
+        akey = secret("ANTHROPIC_API_KEY")
+        if akey:
+            import anthropic
+            out = anthropic.Anthropic(api_key=akey).messages.create(
+                model=secret("ANTHROPIC_MODEL") or "claude-haiku-4-5", max_tokens=500, system=SYSTEM_PROMPT, messages=messages)
+            return out.content[0].text
     except Exception as e:  # keep the app usable if the API is down
         return f"_AI analyst unavailable ({type(e).__name__}); showing the built-in explanation instead._"
+    return None
 
 
 def secret(name):
@@ -329,7 +339,7 @@ with tabs[1]:
                        f"Model output: risk {risk:.1%}, tier {tier}, revenue €{revenue:,.0f}, expected loss €{risk*revenue:,.0f}.\n"
                        "Driver contributions (positive pushes risk up): " + "; ".join(f"{n} {s}" for n, _, s in drivers))
         with st.spinner("Analyst is reading the booking…"):
-            ans = ask_claude([{"role": "user", "content": booking_txt + "\n\nManager's question: " + q}])
+            ans = ask_llm([{"role": "user", "content": booking_txt + "\n\nManager's question: " + q}])
         if ans is None:
             st.info("AI analyst runs in offline mode (no API key configured) — built-in explanation below.")
             st.markdown(fallback_explain(ctx))

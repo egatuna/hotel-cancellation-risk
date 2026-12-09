@@ -23,8 +23,8 @@ This app scores every hotel booking's cancellation risk at the moment the bookin
 ## Optional: turn on the AI analyst
 In Streamlit Cloud, open **Settings → Secrets** and add:
 ```
-ANTHROPIC_API_KEY = "sk-ant-..."
-ANTHROPIC_MODEL = "claude-haiku-4-5"
+GEMINI_API_KEY = "your-gemini-key"
+GEMINI_MODEL = "gemini-2.5-flash"
 ```
 Without a key, the analyst uses its built-in, rule-based explanation.
 

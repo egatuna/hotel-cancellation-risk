@@ -60,7 +60,7 @@ You are a senior business-analytics engineer helping a revenue manager at two Po
 
 ## Prompt 2 · AI analyst system prompt (runs inside the app)
 
-The app sends this as the `system` prompt to the Claude API. The user message contains:
+The app sends this as the `system_instruction` to the Google Gemini API (gemini-2.5-flash). The user message contains:
 - the booking's details
 - the model output (risk %, tier, revenue, expected loss)
 - the top six driver contributions with signs
