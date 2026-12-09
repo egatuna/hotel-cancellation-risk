@@ -186,62 +186,74 @@ def fallback_explain(ctx):
     return s
 
 
-def available_gemini(client):
-    """Ask Google which text models this key can call; newest Flash models first."""
+_GEMINI_MODELS = []
+
+
+def gemini_models(key):
+    """Ask Google which models this key can use (names change over time); fast Flash-Lite first, newest first.
+    Same pattern as the Team 7 USDA app."""
     import re
+    import requests
+    if _GEMINI_MODELS:
+        return _GEMINI_MODELS
+    names = []
     try:
-        names = []
-        for m in client.models.list():
-            acts = getattr(m, "supported_actions", None) or []
-            n = m.name
-            if "generateContent" in acts and "gemini" in n and not re.search(r"image|tts|audio|live|embed|vision|exp|thinking|robotics|computer", n):
-                names.append(n)
+        r = requests.get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+                         headers={"x-goog-api-key": key}, timeout=6)
+        if r.status_code == 200:
+            for m in r.json().get("models", []):
+                n = m.get("name", "").replace("models/", "")
+                if "generateContent" in m.get("supportedGenerationMethods", []) and "flash" in n \
+                        and not re.search(r"image|tts|audio|live|embed|thinking|exp", n):
+                    names.append(n)
     except Exception:
-        return ["gemini-2.5-flash", "gemini-2.0-flash"]
-    def key(n):
-        v = re.findall(r"gemini-(\d+(?:\.\d+)?)", n)
-        ver = float(v[0]) if v else 0
-        return ("flash" in n and "lite" not in n, "flash" in n, "preview" not in n, ver)
-    return sorted(dict.fromkeys(names), key=key, reverse=True)
+        pass
+
+    def version(n):
+        v = re.search(r"gemini-(\d+(?:\.\d+)?)", n)
+        return float(v.group(1)) if v else 0.0
+
+    names.sort(key=lambda n: ("lite" not in n, "preview" in n, -version(n), n))
+    _GEMINI_MODELS[:] = list(dict.fromkeys(names + ["gemini-flash-lite-latest", "gemini-flash-latest"]))
+    return _GEMINI_MODELS
 
 
 def ask_llm(messages):
-    """AI analyst: Google Gemini (GEMINI_API_KEY) first, Anthropic Claude (ANTHROPIC_API_KEY) as an alternative."""
-    prompt = messages[-1]["content"]
-    gkey = secret("GEMINI_API_KEY") or secret("GOOGLE_API_KEY")
-    try:
-        if gkey:
-            from google import genai
-            from google.genai import types
-            client = genai.Client(api_key=str(gkey).strip())
-            models = [m for m in [secret("GEMINI_MODEL"), st.session_state.get("gemini_model")] if m] + available_gemini(client)
-            last, errors = None, []
-            for mname in dict.fromkeys(models):
-                try:
-                    out = client.models.generate_content(
-                        model=mname, contents=prompt,
-                        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, max_output_tokens=2048, temperature=0.3))
-                    if out.text:
-                        st.session_state["gemini_model"] = mname
-                        return out.text + f"\n\n<sub>Answer by {mname.replace('models/', '')}</sub>"
-                except Exception as e:
-                    last = e; errors.append(f"{mname}: {getattr(e, 'code', '')}")
-                    if getattr(e, "code", None) not in (404, 429, 400, 503):
-                        break
-                if len(errors) >= 6:
-                    break
-            raise last if last else RuntimeError("empty response")
-        akey = secret("ANTHROPIC_API_KEY")
-        if akey:
-            import anthropic
-            out = anthropic.Anthropic(api_key=akey).messages.create(
-                model=secret("ANTHROPIC_MODEL") or "claude-haiku-4-5", max_tokens=500, system=SYSTEM_PROMPT, messages=messages)
-            return out.content[0].text
-    except Exception as e:  # keep the app usable if the API is down
-        code = getattr(e, "code", "")
-        msg = str(getattr(e, "message", "") or e).split("\n")[0][:220]
-        return f"_AI analyst unavailable ({type(e).__name__} {code}: {msg}); showing the built-in explanation instead._"
-    return None
+    """AI analyst via the Gemini REST API (GEMINI_API_KEY in Streamlit secrets).
+    Tries available Flash models in turn (404/429/5xx -> next); a key error stops at once.
+    Returns the answer text, None when no key is set, or an 'unavailable' note so the built-in explanation shows."""
+    import time
+    import requests
+    key = (secret("GEMINI_API_KEY") or "").strip()
+    if not key:
+        return None
+    body = {"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": messages[-1]["content"]}]}],
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 4096}}
+    deadline, errors = time.time() + 45, []
+    for m in gemini_models(key):
+        left = deadline - time.time()
+        if left < 4:
+            break
+        try:
+            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
+                              headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json=body, timeout=min(30, left))
+        except requests.RequestException as e:
+            errors.append(f"{m}: {type(e).__name__}")
+            continue
+        if r.status_code in (404, 429, 500, 503):
+            errors.append(f"{m}: HTTP {r.status_code}")
+            if r.status_code == 404 and m in _GEMINI_MODELS:
+                _GEMINI_MODELS.remove(m)
+            continue
+        if r.status_code != 200:
+            return f"_AI analyst unavailable (Gemini key error HTTP {r.status_code}); showing the built-in explanation instead._"
+        cand = r.json().get("candidates") or []
+        text = "".join(p.get("text", "") for p in (cand[0].get("content", {}).get("parts", []) if cand else []))
+        if text.strip():
+            return text.strip() + f"\n\n_Answer by Gemini ({m}), grounded on this model's results_"
+        errors.append(f"{m}: empty answer")
+    return "_AI analyst unavailable (" + ("; ".join(errors[:3]) or "no model") + "); showing the built-in explanation instead._"
 
 
 def secret(name):
