@@ -194,11 +194,22 @@ def ask_llm(messages):
         if gkey:
             from google import genai
             from google.genai import types
-            client = genai.Client(api_key=gkey)
-            out = client.models.generate_content(
-                model=secret("GEMINI_MODEL") or "gemini-2.5-flash", contents=prompt,
-                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, max_output_tokens=800, temperature=0.3))
-            return out.text
+            client = genai.Client(api_key=str(gkey).strip())
+            models = [secret("GEMINI_MODEL") or "gemini-2.5-flash", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
+            last = None
+            for mname in dict.fromkeys(models):
+                try:
+                    out = client.models.generate_content(
+                        model=mname, contents=prompt,
+                        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, max_output_tokens=1024, temperature=0.3))
+                    if out.text:
+                        return out.text
+                except Exception as e:
+                    last = e
+                    code = getattr(e, "code", None)
+                    if code not in (404, 429):  # bad key / permission: no point trying other models
+                        break
+            raise last if last else RuntimeError("empty response")
         akey = secret("ANTHROPIC_API_KEY")
         if akey:
             import anthropic
@@ -206,7 +217,9 @@ def ask_llm(messages):
                 model=secret("ANTHROPIC_MODEL") or "claude-haiku-4-5", max_tokens=500, system=SYSTEM_PROMPT, messages=messages)
             return out.content[0].text
     except Exception as e:  # keep the app usable if the API is down
-        return f"_AI analyst unavailable ({type(e).__name__}); showing the built-in explanation instead._"
+        code = getattr(e, "code", "")
+        msg = str(getattr(e, "message", "") or e).split("\n")[0][:220]
+        return f"_AI analyst unavailable ({type(e).__name__} {code}: {msg}); showing the built-in explanation instead._"
     return None
 
 
