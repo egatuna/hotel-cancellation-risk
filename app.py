@@ -154,24 +154,20 @@ ACTIONS = {
 }
 
 # ---------------------------------------------------------------- AI analyst (engineered prompt)
-SYSTEM_PROMPT = """You are the Cancellation Risk Analyst for a revenue manager at two Portuguese hotels (a Lisbon city hotel and an Algarve resort).
-You explain the output of a cancellation-risk model to a NON-TECHNICAL hotel manager.
+SYSTEM_PROMPT = """You are the Cancellation Risk Analyst inside the "Hotel Cancellation Risk Desk" app, working for the revenue manager of two Portuguese hotels (a Lisbon city hotel and an Algarve resort).
+You answer questions about ANY part of the app for a NON-TECHNICAL manager: the overview numbers, a booking they scored, the morning risk list, the policy simulator, what drives risk, and how the model was built and tested.
 
-## Facts you may use (do not invent others)
-- Model: gradient boosting (LightGBM) trained on 78,581 bookings arriving Jul 2015-Dec 2016, tested forward in time on 40,619 bookings arriving Jan-Aug 2017.
-- Test ROC-AUC 0.840 (target was 0.85). Ranking bookings by expected loss (risk x booking revenue), the riskiest 20% hold 58% of cancelled revenue vs 20% at random.
-- Only information known at booking time is used; check-in fields (parking, room assigned, booking changes, country) are excluded to avoid leakage.
-- Biggest drivers: deposit type, travel agent, number of special requests (more requests = lower risk), lead time (longer = higher risk), prior cancellations, customer type.
-- Caveat: 99.8% of 'Non Refund' deposits in the data were cancelled - a known data artifact tied to group/agency blocks; treat that driver with care.
-- Tiers: High >= 35% risk (deposit/prepaid rate, include in overbooking allowance, reconfirm 7 days out); Medium 20-35% (reminders at 14 and 3 days, small prepay perk); Low < 20% (standard handling).
-- Policy economics (assumptions, adjustable in the app): an action on a booking that would cancel recovers 50% of its revenue; acting on a guest who shows costs 60% of the stay (walk cost / friction).
+## Ground rules
+- Use ONLY the facts in CONTEXT (sent with every question; it holds the app's live results, the last booking scored and the current simulator settings). Never invent numbers. If something is not in CONTEXT, say what the model cannot know and how the manager could check it.
+- Tiers and playbook: High >= 35% risk (deposit or prepaid rate, count in the overbooking allowance, reconfirm 7 days out); Medium 20-35% (reminders at 14 and 3 days, small prepay perk); Low < 20% (standard handling).
+- Explain model quality correctly: ROC-AUC 0.840 means that given one booking that cancels and one that shows, the model scores the cancelling one higher 84% of the time. Never call it "84% accuracy".
+- Treat the 'Non Refund' deposit driver with care: 99.8% of those bookings cancelled, a known group/agency-block artifact in the data.
+- Never promise that a particular guest will or will not cancel. Probabilities are estimates.
 
 ## How to answer
-1. Start with a one-line verdict: risk %, tier, and euros at stake.
-2. Explain the top 2-3 reasons in plain words using the driver contributions provided (positive = pushes risk up, negative = pulls it down). No jargon such as SHAP, log-odds or AUC unless asked.
-3. Give one concrete action from the tier playbook and what it protects in euros.
-4. Add one honest caveat when relevant: probabilities are estimates; the model is good at ranking (given one booking that cancels and one that shows, it scores the cancelling one higher 84% of the time). Never call this "84% accuracy".
-Keep it under 150 words, use short bullet points, use euro amounts. Do not print the numeric driver contributions (e.g. +0.83); describe each driver by the booking's actual value (e.g. "no special requests", "booked 120 days ahead", "no deposit taken"). If asked something outside the data, say what the model cannot know and suggest how the manager could check it. Never promise a guest will or will not cancel."""
+- About one booking: a one-line verdict (risk %, tier, euros at stake), then the top 2-3 reasons described by the booking's actual values ("no special requests", "booked 120 days ahead"; never print raw contribution numbers such as +0.83), then one action from the playbook and what it protects in euros, then one caveat.
+- About the whole desk (priorities, drivers, cut-off, model quality, daily use): lead with the answer in one sentence, then 2-4 bullets with the supporting numbers from CONTEXT, then one practical next step in the app (which tab, what to click).
+- Plain business language, euros and percentages, no jargon (SHAP, log-odds) unless asked. Under 170 words. Short bullet points."""
 
 
 def fallback_explain(ctx):
@@ -184,6 +180,71 @@ def fallback_explain(ctx):
         s += "- Pulling risk **down**: " + ", ".join(f"{x[0]} ({x[2]})" for x in down) + "\n"
     s += f"- **Action:** {ACTIONS[ctx['tier']]}\n- *Caveat:* the model ranks bookings well (AUC 0.84) but each % is an estimate, not a promise."
     return s
+
+
+def context_text():
+    """Everything the analyst may cite: live app results + the last booking scored + current simulator settings."""
+    d, th, m = R["data"], R["threshold"], R["models"]
+    tiers = te.groupby("tier").agg(n=("risk", "size"), act=("is_canceled", "mean"), el=("expected_loss", "sum")).reindex(["High", "Medium", "Low"])
+    tier_t = "; ".join(f"{t}: {int(r.n):,} bookings, {r.act:.0%} actually cancelled, expected loss {eur(r.el)}" for t, r in tiers.iterrows())
+    hm = te.groupby(["hotel"]).agg(n=("risk", "size"), act=("is_canceled", "mean"), pred=("risk", "mean"), el=("expected_loss", "sum"))
+    hotel_t = "; ".join(f"{h}: {int(r.n):,} bookings, actual {r.act:.0%}, predicted {r.pred:.0%}, expected loss {eur(r.el)}" for h, r in hm.iterrows())
+    mo = te.groupby("arrival_date_month").agg(el=("expected_loss", "sum"), act=("is_canceled", "mean")).reindex(MONTHS[:8])
+    month_t = "; ".join(f"{k[:3]} {eur(r.el)} ({r.act:.0%} cancelled)" for k, r in mo.iterrows())
+    top = te.sort_values("expected_loss", ascending=False).head(5)
+    top_t = "; ".join(f"{r.hotel}, arrives {r.arrival_date:%d %b %Y}, {int(r.lead_time)} days lead, {int(r.total_nights)} nights, deposit {r.deposit_type}, "
+                      f"{r.market_segment}, risk {r.risk:.0%}, revenue {eur(r.revenue)}, expected loss {eur(r.expected_loss)}" for r in top.itertuples())
+    perm = ", ".join(f"{LABELS.get(k, k)} ({v:.3f})" for k, v in list(R["perm"].items())[:8])
+    dr = R["dir"]
+    sens = ", ".join(f"{k} {v:.3f}" for k, v in R["sens"].items())
+    mods = "; ".join(f"{v['name']}: CV AUC {v['cv_auc']:.3f}, test AUC {v['test_auc']:.3f}, PR-AUC {v['test_prauc']:.3f}" for v in m.values())
+    sim = st.session_state.get("sim")
+    sim_t = (f"Policy simulator now: recovery {sim['rec']:.0%}, walk/friction cost {sim['fr']:.0%}, cut-off {sim['t']:.0%} -> net {eur(sim['net'])}, "
+             f"{sim['flagged']:.0%} of bookings acted on, recall {sim['recall']:.0%}, precision {sim['precision']:.0%}; best cut-off for these costs on 2017 (hindsight) {sim['best']:.0%}."
+             if sim else "Policy simulator: default settings (recovery 50%, cost 60%, cut-off 35%).")
+    bk = st.session_state.get("booking")
+    bk_t = (f"LAST BOOKING SCORED (Score a booking tab): {bk['desc']} -> risk {bk['risk']:.1%}, tier {bk['tier']}, revenue {eur(bk['revenue'])}, "
+            f"expected loss {eur(bk['risk'] * bk['revenue'])}. Drivers (up = raises risk): " + "; ".join(f"{n} ({'up' if v > 0 else 'down'})" for n, v, _ in bk["drivers"])
+            if bk else "No booking scored yet.")
+    return f"""DATA: Antonio et al. (2019) hotel bookings, {d['clean']:,} after cleaning; {d['cancel_rate']:.1%} cancelled; {eur(d['revenue_cancelled'])} of {eur(d['revenue_booked'])} room revenue cancelled.
+Train {d['train']:,} arrivals Jul 2015-Dec 2016 ({d['train_rate']:.1%} cancelled); test {d['test']:,} arrivals Jan-Aug 2017 ({d['test_rate']:.1%} cancelled). Six leakage fields excluded (reservation status + date, assigned room, parking, booking changes, country).
+MODELS (selected on 4-fold time-series CV): {mods}. Selected: gradient boosting (LightGBM, 500 trees, rate 0.03, 15 leaves). Isotonic calibration tested and rejected (Brier 0.157 -> 0.161).
+RESEARCH QUESTIONS: RQ1 AUC target 0.85 -> 0.840 (partly met); recall target 70% -> {th['recall']:.0%} at the 35% cut-off ({R['recall70']['precision']:.0%} precision if the cut-off is lowered to {R['recall70']['t']:.0%} to reach 70% recall). RQ2 drivers ranked below. RQ3 target 45% -> {R['capture_el']['gbm']:.0%} of cancelled revenue in the riskiest 20% ranked by expected loss (ranking by risk % only: {R['capture']['gbm']:.0%}; random 20%; perfect {R['capture_perfect']:.0%}).
+POLICY (cut-off 35%, set on Sep-Dec 2016): precision {th['precision']:.0%}, recall {th['recall']:.0%}, {th['flagged_share']:.0%} of bookings acted on; saved {eur(th['saved'])} - action cost {eur(th['friction_cost'])} = net {eur(th['net_value'])} Jan-Aug 2017; acting on everyone would lose {eur(th['value_all'])}. Assumes 50% recovery, 60% walk cost.
+TIERS (2017): {tier_t}.
+BY HOTEL (2017): {hotel_t}.
+EXPECTED LOSS BY ARRIVAL MONTH (2017): {month_t}.
+TOP 5 RISK-LIST BOOKINGS BY EXPECTED LOSS: {top_t}.
+DRIVERS (AUC lost when scrambled): {perm}. Cancel rate by lead time {dr['lead']}; by special requests (0/1/2+) {dr['requests']}; by deposit {dr['deposit']}; prior cancellations none vs some {dr['prevc']}.
+SENSITIVITY (test AUC): {sens}. Random split and country are inflated and not used.
+{sim_t}
+{bk_t}
+APP TABS: Overview; Score a booking; Risk list (ranked by expected loss, filters, CSV download); Policy simulator (recovery, cost, cut-off sliders); What drives risk; Model & method; AI analyst."""
+
+
+def rule_answer(q):
+    """Offline answers from the same results when Gemini is unavailable."""
+    ql = q.lower(); th = R["threshold"]; bk = st.session_state.get("booking")
+    if bk and any(w in ql for w in ["this booking", "the booking i", "this guest", "scored", "explain my"]):
+        return fallback_explain(bk)
+    if any(w in ql for w in ["first", "call", "morning", "priorit", "list"]):
+        top = te.sort_values("expected_loss", ascending=False).head(3)
+        return ("**Work the Risk list from the top: it is ranked by euros at risk.**\n\n" + "\n".join(
+            f"- {r.hotel}, arrives {r.arrival_date:%d %b}, risk {r.risk:.0%}, {eur(r.expected_loss)} at stake" for r in top.itertuples())
+                + f"\n- The riskiest 20% hold {R['capture_el']['gbm']:.0%} of cancelled revenue.\n- Next step: Risk list tab → filter hotel and month → download the CSV.")
+    if any(w in ql for w in ["cut", "threshold", "policy", "simulat"]):
+        return (f"**Act above 35% risk.** It was set on 2016 data and protected {eur(th['net_value'])} net in Jan–Aug 2017.\n\n"
+                f"- Precision {th['precision']:.0%}, recall {th['recall']:.0%}, {th['flagged_share']:.0%} of bookings acted on.\n"
+                "- Higher walk costs push the cut-off up; easier resale pushes it down.\n- Next step: Policy simulator tab.")
+    if any(w in ql for w in ["driver", "cause", "drive", "factor"]):
+        return ("**Deposit terms, the travel agent, special requests and lead time drive risk most.**\n\n- One special request cuts cancellations from 50% to 28%.\n"
+                "- Bookings made within a week cancel 9%; more than a year ahead, 55%.\n- Price barely matters.\n- Next step: What drives risk tab.")
+    if any(w in ql for w in ["good", "accura", "auc", "trust", "model", "honest"]):
+        return ("**Good at ranking, not a crystal ball.** Test ROC-AUC 0.840 on 2017 bookings it never saw: given one booking that cancels and one that shows, "
+                "it scores the cancelling one higher 84% of the time.\n\n- 76% of High-tier bookings really cancelled vs 14% of Low.\n"
+                "- A random split would have claimed 0.89; 0.84 is the honest number.\n- Next step: Model & method tab.")
+    return ("**Use the desk in three steps:** score new bookings as they arrive, work the Risk list each morning from the top, "
+            "and set the cut-off in the Policy simulator with your own costs.\n\nTry: 'Which bookings should I call first?' or 'What drives cancellations?'")
 
 
 _GEMINI_MODELS = []
@@ -226,9 +287,10 @@ def ask_llm(messages):
     import requests
     key = (secret("GEMINI_API_KEY") or "").strip()
     if not key:
-        return None
-    body = {"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": messages[-1]["content"]}]}],
+        return None, "built-in engine (no API key configured)"
+    convo = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages[-7:-1])
+    body = {"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT + "\n\nCONTEXT:\n" + context_text()}]},
+            "contents": [{"role": "user", "parts": [{"text": f"CONVERSATION SO FAR:\n{convo or '(none)'}\n\nQUESTION: {messages[-1]['content']}"}]}],
             "generationConfig": {"temperature": 0.3, "maxOutputTokens": 4096}}
     deadline, errors = time.time() + 45, []
     for m in gemini_models(key):
@@ -247,13 +309,13 @@ def ask_llm(messages):
                 _GEMINI_MODELS.remove(m)
             continue
         if r.status_code != 200:
-            return f"_AI analyst unavailable (Gemini key error HTTP {r.status_code}); showing the built-in explanation instead._"
+            return None, f"built-in engine (Gemini key error HTTP {r.status_code})"
         cand = r.json().get("candidates") or []
         text = "".join(p.get("text", "") for p in (cand[0].get("content", {}).get("parts", []) if cand else []))
         if text.strip():
-            return text.strip() + f"\n\n_Answer by Gemini ({m}), grounded on this model's results_"
+            return text.strip(), f"Gemini ({m}), grounded on this app's results"
         errors.append(f"{m}: empty answer")
-    return "_AI analyst unavailable (" + ("; ".join(errors[:3]) or "no model") + "); showing the built-in explanation instead._"
+    return None, "built-in engine (Gemini unavailable: " + ("; ".join(errors[:3]) or "no model") + ")"
 
 
 def secret(name):
@@ -267,7 +329,7 @@ def secret(name):
 st.markdown("""<div class="hero"><h1>Hotel Cancellation Risk Desk</h1>
 <p>Score every booking at the moment it is made · rank by euros at risk · choose deposit, reminder or overbooking</p></div>""",
             unsafe_allow_html=True)
-tabs = st.tabs(["📊 Overview", "🔎 Score a booking", "📋 Risk list", "⚖️ Policy simulator", "🧭 What drives risk", "🧪 Model & method"])
+tabs = st.tabs(["📊 Overview", "🔎 Score a booking", "📋 Risk list", "⚖️ Policy simulator", "🧭 What drives risk", "🧪 Model & method", "🤖 AI analyst"])
 
 # ================================================================ 1 OVERVIEW
 with tabs[0]:
@@ -376,23 +438,11 @@ with tabs[1]:
         st.plotly_chart(style(fig, 380), width="stretch")
     drivers = [(shown(i), float(v), f"{'+' if v > 0 else '−'}{abs(v):.2f}") for i, v in contrib.reindex(contrib.abs().sort_values(ascending=False).index).head(6).items()]
     ctx = dict(risk=risk, tier=tier, revenue=revenue, expected_loss=risk * revenue, drivers=drivers)
-    st.markdown("#### 🤖 Ask the AI analyst")
-    q = st.text_input("Question about this booking", value="Explain this booking's risk and what I should do.")
-    if st.button("Ask the analyst", type="primary"):
-        booking_txt = (f"Booking: {hotel}, arrival {arrival:%d %b %Y}, lead time {lead} days, {wkend + wk} nights at €{adr:.0f}/night, "
-                       f"{adults} adults/{children} children, {requests} special requests, deposit '{deposit}', segment '{segment}', "
-                       f"customer '{cust}', agent {agent}, prior cancellations {prev_c}, prior stays kept {prev_k}.\n"
-                       f"Model output: risk {risk:.1%}, tier {tier}, revenue €{revenue:,.0f}, expected loss €{risk*revenue:,.0f}.\n"
-                       "Driver contributions (positive pushes risk up): " + "; ".join(f"{n} {s}" for n, _, s in drivers))
-        with st.spinner("Analyst is reading the booking…"):
-            ans = ask_llm([{"role": "user", "content": booking_txt + "\n\nManager's question: " + q}])
-        if ans is None:
-            st.info("AI analyst runs in offline mode (no API key configured) — built-in explanation below.")
-            st.markdown(fallback_explain(ctx))
-        else:
-            st.markdown(ans)
-            if ans.startswith("_AI analyst unavailable"):
-                st.markdown(fallback_explain(ctx))
+    st.session_state["booking"] = dict(ctx, desc=(
+        f"{hotel}, arrival {arrival:%d %b %Y}, booked {lead} days ahead, {wkend + wk} nights at €{adr:.0f}/night, {adults} adults/{children} children, "
+        f"{requests} special requests, deposit '{deposit}', segment '{segment}', customer '{cust}', agent {agent}, prior cancellations {prev_c}, prior stays kept {prev_k}"))
+    st.markdown('<div class="note">🤖 Want this in plain words? Open the <b>AI analyst</b> tab and click <b>“Explain the booking I just scored”</b>.</div>',
+                unsafe_allow_html=True)
 
 # ================================================================ 3 RISK LIST
 with tabs[2]:
@@ -439,6 +489,8 @@ with tabs[3]:
     tp, fp = int((flag & (y == 1)).sum()), int((flag & (y == 0)).sum())
     fn = int((~flag & (y == 1)).sum())
     net = rec * r[flag & (y == 1)].sum() - fr * r[flag & (y == 0)].sum()
+    st.session_state["sim"] = dict(rec=rec, fr=fr, t=t, net=net, flagged=float(flag.mean()), recall=tp / max(tp + fn, 1),
+                                   precision=tp / max(tp + fp, 1), best=best_t)
     k = st.columns(5)
     kpi(k[0], eur(net), "net revenue protected (Jan–Aug 2017)")
     kpi(k[1], f"{flag.mean():.0%}", "of bookings get an action")
@@ -515,3 +567,37 @@ with tabs[5]:
     isotonic calibration tested but kept raw scores (it worsened Brier from 0.157 to 0.161) · selected gradient boosting: best CV AUC and best test AUC.
     A random split would have reported 0.89 — and 0.91 with leaky fields — numbers this desk could never deliver in production.</div>""", unsafe_allow_html=True)
     st.caption("Data: Antonio, de Almeida & Nunes (2019), Hotel booking demand datasets, Data in Brief 22, 41–49. Built by Eann Gatuna · QM 389 · Purdue University.")
+
+# ================================================================ 7 AI ANALYST
+with tabs[6]:
+    st.subheader("Ask the AI analyst")
+    st.caption("Grounded: the analyst sees only this app's results, the last booking you scored and your current policy-simulator settings. "
+               "Answers come from Google Gemini; if Gemini is unavailable, a built-in engine answers from the same results.")
+    if "chat" not in st.session_state:
+        st.session_state.chat = []
+    starters = ["Explain the booking I just scored", "Which bookings should I call first this morning?", "What drives cancellations the most?",
+                "What cut-off should I use, and why?", "How good is the model, honestly?", "How would I use this desk every day?"]
+    clicked = None
+    for row in (starters[:3], starters[3:]):
+        cols = st.columns(3)
+        for c_, s_ in zip(cols, row):
+            if c_.button(s_, width="stretch"):
+                clicked = s_
+    box = st.container()
+    q = st.chat_input("Ask about a booking, the risk list, the cut-off, the drivers or the model") or clicked
+    if q:
+        st.session_state.chat.append({"role": "user", "content": q})
+        with st.spinner("Analyst is reading the desk…"):
+            ans, src = ask_llm(st.session_state.chat)
+        if not ans:
+            ans = rule_answer(q)
+        st.session_state.chat.append({"role": "assistant", "content": ans, "src": src})
+    with box:
+        for msg in st.session_state.chat:
+            with st.chat_message(msg["role"], avatar="🧑‍💼" if msg["role"] == "user" else "🏨"):
+                st.markdown(msg["content"])
+                if msg.get("src"):
+                    st.caption(f"Answered by: {msg['src']}")
+    if st.session_state.chat and st.button("Clear conversation"):
+        st.session_state.chat = []
+        st.rerun()
