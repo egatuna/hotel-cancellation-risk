@@ -186,6 +186,25 @@ def fallback_explain(ctx):
     return s
 
 
+def available_gemini(client):
+    """Ask Google which text models this key can call; newest Flash models first."""
+    import re
+    try:
+        names = []
+        for m in client.models.list():
+            acts = getattr(m, "supported_actions", None) or []
+            n = m.name
+            if "generateContent" in acts and "gemini" in n and not re.search(r"image|tts|audio|live|embed|vision|exp|thinking|robotics|computer", n):
+                names.append(n)
+    except Exception:
+        return ["gemini-2.5-flash", "gemini-2.0-flash"]
+    def key(n):
+        v = re.findall(r"gemini-(\d+(?:\.\d+)?)", n)
+        ver = float(v[0]) if v else 0
+        return ("flash" in n and "lite" not in n, "flash" in n, "preview" not in n, ver)
+    return sorted(dict.fromkeys(names), key=key, reverse=True)
+
+
 def ask_llm(messages):
     """AI analyst: Google Gemini (GEMINI_API_KEY) first, Anthropic Claude (ANTHROPIC_API_KEY) as an alternative."""
     prompt = messages[-1]["content"]
@@ -195,20 +214,22 @@ def ask_llm(messages):
             from google import genai
             from google.genai import types
             client = genai.Client(api_key=str(gkey).strip())
-            models = [secret("GEMINI_MODEL") or "gemini-2.5-flash", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
-            last = None
+            models = [m for m in [secret("GEMINI_MODEL"), st.session_state.get("gemini_model")] if m] + available_gemini(client)
+            last, errors = None, []
             for mname in dict.fromkeys(models):
                 try:
                     out = client.models.generate_content(
                         model=mname, contents=prompt,
-                        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, max_output_tokens=1024, temperature=0.3))
+                        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, max_output_tokens=2048, temperature=0.3))
                     if out.text:
-                        return out.text
+                        st.session_state["gemini_model"] = mname
+                        return out.text + f"\n\n<sub>Answer by {mname.replace('models/', '')}</sub>"
                 except Exception as e:
-                    last = e
-                    code = getattr(e, "code", None)
-                    if code not in (404, 429):  # bad key / permission: no point trying other models
+                    last = e; errors.append(f"{mname}: {getattr(e, 'code', '')}")
+                    if getattr(e, "code", None) not in (404, 429, 400, 503):
                         break
+                if len(errors) >= 6:
+                    break
             raise last if last else RuntimeError("empty response")
         akey = secret("ANTHROPIC_API_KEY")
         if akey:
