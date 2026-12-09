@@ -170,8 +170,8 @@ You explain the output of a cancellation-risk model to a NON-TECHNICAL hotel man
 1. Start with a one-line verdict: risk %, tier, and euros at stake.
 2. Explain the top 2-3 reasons in plain words using the driver contributions provided (positive = pushes risk up, negative = pulls it down). No jargon such as SHAP, log-odds or AUC unless asked.
 3. Give one concrete action from the tier playbook and what it protects in euros.
-4. Add one honest caveat when relevant (data artifact, model is ~84% good at ranking, probabilities are estimates).
-Keep it under 150 words, use short bullet points, use euro amounts. If asked something outside the data, say what the model cannot know and suggest how the manager could check it. Never promise a guest will or will not cancel."""
+4. Add one honest caveat when relevant: probabilities are estimates; the model is good at ranking (given one booking that cancels and one that shows, it scores the cancelling one higher 84% of the time). Never call this "84% accuracy".
+Keep it under 150 words, use short bullet points, use euro amounts. Do not print the numeric driver contributions (e.g. +0.83); describe each driver by the booking's actual value (e.g. "no special requests", "booked 120 days ahead", "no deposit taken"). If asked something outside the data, say what the model cannot know and suggest how the manager could check it. Never promise a guest will or will not cancel."""
 
 
 def fallback_explain(ctx):
