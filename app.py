@@ -464,11 +464,14 @@ with tabs[2]:
     show.columns = ["Hotel", "Arrival", "Lead (days)", "Nights", "Rate €", "Deposit", "Segment", "Requests", "Revenue €", "Risk", "Expected loss €", "Tier", "Cancelled (actual)"]
     show["Arrival"] = show["Arrival"].dt.date
     show["Cancelled (actual)"] = show["Cancelled (actual)"].map({1: "Yes", 0: "No"})
+    show["Risk"] = (show["Risk"] * 100).round(0)
+    for c_ in ["Rate €", "Revenue €", "Expected loss €"]:
+        show[c_] = show[c_].round(0).astype(int)
     st.dataframe(show, width="stretch", height=420, hide_index=True,
-                 column_config={"Risk": st.column_config.ProgressColumn("Risk", format="%.0f%%", min_value=0, max_value=1),
-                                "Revenue €": st.column_config.NumberColumn(format="€%.0f"),
-                                "Expected loss €": st.column_config.NumberColumn(format="€%.0f"),
-                                "Rate €": st.column_config.NumberColumn(format="€%.0f")})
+                 column_config={"Risk": st.column_config.ProgressColumn("Risk", format="%.0f%%", min_value=0, max_value=100),
+                                "Revenue €": st.column_config.NumberColumn(format="localized"),
+                                "Expected loss €": st.column_config.NumberColumn(format="localized"),
+                                "Rate €": st.column_config.NumberColumn(format="localized")})
     st.download_button("⬇ Download full list (CSV)", v.to_csv(index=False).encode(), "risk_list.csv", "text/csv")
 
 # ================================================================ 4 POLICY SIMULATOR
